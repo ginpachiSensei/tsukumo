@@ -14,7 +14,7 @@ use crate::settings::Settings;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use sysinfo::{Pid, ProcessesToUpdate, System};
+use sysinfo::{ProcessesToUpdate, System};
 use tauri::{Emitter, Manager};
 
 const POLL: Duration = Duration::from_secs(2);
@@ -155,7 +155,7 @@ fn foreground_window(sys: &mut System) -> Option<Window> {
         if pid == 0 {
             return None;
         }
-        let spid = Pid::from_u32(pid);
+        let spid = sysinfo::Pid::from_u32(pid);
         sys.refresh_processes(ProcessesToUpdate::Some(&[spid]), true);
         let proc_ = sys.process(spid)?;
         Some(Window {
