@@ -109,6 +109,9 @@ pub async fn manifest() -> serde_json::Value {
 pub struct Advertiser(#[allow(dead_code)] Option<mdns_sd::ServiceDaemon>);
 
 pub fn advertise(ws_port: u16, http_port: u16) -> Advertiser {
+    if crate::instance::get().is_test() {
+        return Advertiser(None);
+    }
     let run = || -> Result<mdns_sd::ServiceDaemon, String> {
         let daemon = mdns_sd::ServiceDaemon::new().map_err(|e| e.to_string())?;
         let ip = crate::phone::lan_ip().ok_or("not on a network")?;

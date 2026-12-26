@@ -8,7 +8,9 @@ use tauri::Manager as _;
 
 use crate::tools::ToolCall;
 
-const OLLAMA_URL: &str = "http://localhost:11434";
+fn ollama_url() -> String {
+    format!("http://localhost:{}", crate::instance::get().ollama_port)
+}
 
 /// Context window we ask Ollama for. History is trimmed to fit well inside it.
 const NUM_CTX: u32 = 4096;
@@ -32,6 +34,13 @@ pub fn spawn_ollama(app_handle: &tauri::AppHandle) -> Result<CommandChild, Strin
         .sidecar("ollama")
         .map_err(|e| e.to_string())?
         .args(["serve"]);
+    // The real app leaves this to Ollama (and any OLLAMA_HOST the user has set)
+    let me = crate::instance::get();
+    let sidecar = if me.is_test() {
+        sidecar.env("OLLAMA_HOST", format!("127.0.0.1:{}", me.ollama_port))
+    } else {
+        sidecar
+    };
     // macOS/Linux bundles keep resources away from the exe, so Ollama finds its runner
     // through <working dir>/build/lib/ollama instead (see setup-ollama.cjs)
     #[cfg(not(windows))]
@@ -68,7 +77,7 @@ pub fn spawn_ollama(app_handle: &tauri::AppHandle) -> Result<CommandChild, Strin
 // Poll /api/tags until Ollama responds or we give up
 pub async fn wait_for_ollama_ready(max_attempts: u32) -> bool {
     for attempt in 1..=max_attempts {
-        match client().get(format!("{OLLAMA_URL}/api/tags")).send().await {
+        match client().get(format!("{}/api/tags", ollama_url())).send().await {
             Ok(resp) if resp.status().is_success() => {
                 log::info!("Ollama ready after {} attempt(s)", attempt);
                 return true;
@@ -82,7 +91,7 @@ pub async fn wait_for_ollama_ready(max_attempts: u32) -> bool {
 /// Quick "is Ollama answering" check for the watchdog.
 pub async fn is_healthy() -> bool {
     client()
-        .get(format!("{OLLAMA_URL}/api/tags"))
+        .get(format!("{}/api/tags", ollama_url()))
         .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
@@ -165,7 +174,7 @@ pub async fn pull_model(
     mut on_progress: impl FnMut(&PullProgress),
 ) -> Result<(), String> {
     let resp = client()
-        .post(format!("{OLLAMA_URL}/api/pull"))
+        .post(format!("{}/api/pull", ollama_url()))
         .json(&serde_json::json!({ "model": model, "stream": true }))
         .send()
         .await
@@ -196,7 +205,7 @@ pub async fn pull_model(
 // Remove/uninstall the model to free disk space
 pub async fn remove_model(model: &str) -> Result<(), String> {
     let resp = client()
-        .delete(format!("{OLLAMA_URL}/api/delete"))
+        .delete(format!("{}/api/delete", ollama_url()))
         .json(&serde_json::json!({ "model": model }))
         .send()
         .await
@@ -218,7 +227,7 @@ struct TagsResponse {
 
 pub async fn list_models() -> Result<Vec<InstalledModel>, String> {
     let resp = client()
-        .get(format!("{OLLAMA_URL}/api/tags"))
+        .get(format!("{}/api/tags", ollama_url()))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -229,7 +238,7 @@ pub async fn list_models() -> Result<Vec<InstalledModel>, String> {
 // Force-unload the model from memory without deleting it (keep_alive: 0)
 pub async fn unload_model(model: &str) -> Result<(), String> {
     let resp = client()
-        .post(format!("{OLLAMA_URL}/api/generate"))
+        .post(format!("{}/api/generate", ollama_url()))
         .json(&serde_json::json!({ "model": model, "keep_alive": 0 }))
         .send()
         .await
@@ -289,6 +298,9 @@ struct ChunkMessage {
     tool_calls: Vec<serde_json::Value>,
 }
 
+/// `chat_stream`'s error when the model says nothing. Usually a fluke, so worth one retry.
+pub const EMPTY_REPLY: &str = "The model sent an empty reply";
+
 pub struct ChatOutput {
     /// The reply text, emotion tag included
     pub raw: String,
@@ -330,7 +342,7 @@ pub async fn chat_stream(
         body["tools"] = t.clone();
     }
     let resp = client()
-        .post(format!("{OLLAMA_URL}/api/chat"))
+        .post(format!("{}/api/chat", ollama_url()))
         .json(&body)
         .send()
         .await
@@ -358,8 +370,9 @@ pub async fn chat_stream(
     .await?;
 
     let tool_calls: Vec<ToolCall> = tool_calls_raw.iter().filter_map(parse_tool_call).collect();
-    if raw.trim().is_empty() && tool_calls.is_empty() {
-        return Err("The model sent an empty reply".into());
+    // A lone emotion tag counts as empty too: it would show as a blank bubble
+    if extract_emotion(&raw).0.is_empty() && tool_calls.is_empty() {
+        return Err(EMPTY_REPLY.into());
     }
     Ok(ChatOutput {
         raw,
@@ -382,7 +395,7 @@ pub async fn chat_once(model: &str, messages: &[ChatMessage], json: bool) -> Res
         body["format"] = "json".into();
     }
     let resp = client()
-        .post(format!("{OLLAMA_URL}/api/chat"))
+        .post(format!("{}/api/chat", ollama_url()))
         .json(&body)
         .send()
         .await
@@ -398,7 +411,7 @@ pub async fn embed(model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>, Stri
         embeddings: Vec<Vec<f32>>,
     }
     let resp = client()
-        .post(format!("{OLLAMA_URL}/api/embed"))
+        .post(format!("{}/api/embed", ollama_url()))
         .json(&serde_json::json!({ "model": model, "input": inputs, "keep_alive": KEEP_ALIVE }))
         .send()
         .await
@@ -415,37 +428,90 @@ pub fn is_no_tools_error(e: &str) -> bool {
     e.contains("does not support tools")
 }
 
-/// The part of a partly streamed reply that's safe to show. Text from the last
-/// `[` onward is held back while it could still be the emotion tag (no `]` yet,
-/// or a complete `[...]` at the very end). The cut point only moves forward,
-/// so the shown text never shrinks as more arrives.
-pub fn visible_stream_text(raw: &str) -> &str {
-    let Some(start) = raw.rfind('[') else {
-        return raw;
-    };
-    match raw[start..].find(']') {
-        None => &raw[..start],
-        Some(end) if raw[start + end + 1..].trim().is_empty() => &raw[..start],
-        Some(_) => raw,
-    }
-}
-
 const EMOTIONS: &[&str] = &["happy", "sad", "thinking", "excited", "neutral"];
 
-// Small models don't always follow the exact "[emotion: x]" format, so accept the last
-// bracketed tag at the end of the reply, with or without the "emotion:" prefix.
-pub fn extract_emotion(raw: &str) -> (String, String) {
-    let trimmed = raw.trim();
-    if trimmed.ends_with(']') {
-        if let Some(start) = trimmed.rfind('[') {
-            let tag = trimmed[start + 1..trimmed.len() - 1].trim().to_lowercase();
-            let tag = tag.strip_prefix("emotion:").unwrap_or(&tag).trim();
-            if let Some(emotion) = EMOTIONS.iter().find(|e| tag == **e) {
-                return (trimmed[..start].trim().to_string(), emotion.to_string());
+/// Reads the inside of a `[...]` as a labelled emotion tag. The outer None means it isn't one,
+/// the inner None that it names no emotion we know.
+///
+/// Small models rarely copy "[emotion: happy]" exactly. qwen2.5:3b mostly writes things like
+/// "[emotion: happy:]", "[happy: smiling]", "[sad: sad]" or "[reminder set: happy]", so any short
+/// bracket with a colon and an emotion in it counts.
+fn labelled_emotion(inside: &str) -> Option<Option<&'static str>> {
+    let lower = inside.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if !inside.contains(':') || words.len() > 4 {
+        return None;
+    }
+    let emotion = words.iter().find_map(|w| EMOTIONS.iter().find(|e| *e == w).copied());
+    (emotion.is_some() || words.first() == Some(&"emotion")).then_some(emotion)
+}
+
+/// Takes labelled emotion tags out of `raw`, wherever they are. Returns the text and the last
+/// tag's emotion. More input only ever adds to the text, which streaming relies on.
+fn strip_tags(raw: &str) -> (String, Option<&'static str>) {
+    let (mut text, mut emotion) = (String::new(), None);
+    let mut rest = raw;
+    while let Some(open) = rest.find('[') {
+        let Some(len) = rest[open..].find(']') else { break };
+        let end = open + len + 1;
+        match labelled_emotion(&rest[open + 1..end - 1]) {
+            Some(found) => {
+                text.push_str(&rest[..open]);
+                emotion = found.or(emotion);
+                rest = &rest[end..];
+                // "job. [happy: happy]. Are you" -> "job. Are you"
+                if text.is_empty() || text.ends_with(char::is_whitespace) {
+                    rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | '!'));
+                }
+            }
+            None => {
+                text.push_str(&rest[..end]);
+                rest = &rest[end..];
             }
         }
     }
-    (trimmed.to_string(), "neutral".to_string())
+    text.push_str(rest);
+    (text, emotion)
+}
+
+/// The part of a partly streamed reply that's safe to show. Emotion tags are left out, and text
+/// from the last `[` onward is held back while it could still become one (no `]` yet, or a
+/// complete `[...]` at the very end). The shown text never shrinks as more arrives.
+pub fn visible_stream_text(raw: &str) -> String {
+    let (mut text, _) = strip_tags(raw);
+    if let Some(start) = text.rfind('[') {
+        let could_be_tag = match text[start..].find(']') {
+            None => true,
+            Some(end) => text[start + end + 1..].trim().is_empty(),
+        };
+        if could_be_tag {
+            text.truncate(start);
+        }
+    }
+    text
+}
+
+/// Splits a finished reply into its text and emotion (see `labelled_emotion` for what counts as a
+/// tag). At the very end a bare `[happy]` or an unclosed `[emotion: happy` counts too.
+pub fn extract_emotion(raw: &str) -> (String, String) {
+    let (text, mut emotion) = strip_tags(raw);
+    let mut text = text.trim();
+    if let Some(start) = text.rfind('[') {
+        let tail = text[start + 1..].trim();
+        let found = match tail.strip_suffix(']') {
+            Some(inside) => {
+                let word = inside.trim().to_lowercase();
+                EMOTIONS.iter().find(|e| **e == word).map(|e| Some(*e))
+            }
+            None if !tail.contains(']') => labelled_emotion(tail),
+            None => None,
+        };
+        if let Some(found) = found {
+            emotion = found.or(emotion);
+            text = text[..start].trim();
+        }
+    }
+    (text.to_string(), emotion.unwrap_or("neutral").to_string())
 }
 
 #[cfg(test)]
@@ -460,6 +526,10 @@ mod tests {
             ("Hmm... [Emotion:Thinking]", "Hmm...", "thinking"),
             ("No tag here", "No tag here", "neutral"),
             ("Unknown [angry]", "Unknown [angry]", "neutral"),
+            ("Yes, you're Sam! [emotion: happy:]", "Yes, you're Sam!", "happy"),
+            ("Done. [reminder set: happy]", "Done.", "happy"),
+            ("Great! [happy: happy] Excited? [thinking: thinking]", "Great! Excited?", "thinking"),
+            ("See [note: bring a coat] ok", "See [note: bring a coat] ok", "neutral"),
         ];
         for (raw, text, emotion) in cases {
             assert_eq!(extract_emotion(raw), (text.to_string(), emotion.to_string()), "{raw}");
@@ -505,11 +575,15 @@ mod tests {
     #[test]
     fn streaming_hides_emotion_tag_and_never_shrinks() {
         let full = "Hi [there] friend!\n[emotion: happy]";
-        let mut last = 0;
-        for end in 0..=full.len() {
-            let v = visible_stream_text(&full[..end]);
-            assert!(v.len() >= last, "shrank at {end}: {v:?}");
-            last = v.len();
+        let messy = "[emotion: happy] Oh! [sad: sad]. Really? [reminder set: happy:]\nBye [emotion: happy";
+        for raw in [full, messy] {
+            let mut last = String::new();
+            for end in 0..=raw.len() {
+                let v = visible_stream_text(&raw[..end]);
+                assert!(v.starts_with(&last), "changed at {end}: {last:?} -> {v:?}");
+                last = v;
+            }
+            assert_eq!(last.trim(), extract_emotion(raw).0);
         }
         assert_eq!(visible_stream_text(full).trim(), "Hi [there] friend!");
         assert_eq!(visible_stream_text("Hello [emo"), "Hello ");

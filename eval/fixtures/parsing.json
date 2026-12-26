@@ -1,5 +1,5 @@
 {
-  "about": "Expected results of ollama::extract_emotion (reply text + emotion) and ollama::parse_tool_call (Ollama tool_calls entries). Expectations follow the documented contract: the emotion is the last bracketed tag at the very end of the reply, with or without `emotion:`, case-insensitive; anything else is neutral and the text is left as-is. A tool call needs function.name; unreadable arguments become null. `label` is tools::label for the parsed call, which shows the argument the tool would use (renamed arguments included). `run_fails_offline` means tools::run must refuse the call for a missing argument without touching the network.",
+  "about": "Expected results of ollama::extract_emotion (reply text + emotion) and ollama::parse_tool_call (Ollama tool_calls entries). Expectations follow the documented contract: a short bracket with a colon that names an emotion or starts with `emotion:` is a tag wherever it is, and is removed from the text (the last one wins); a bare `[happy]` counts only at the very end; case-insensitive. Without a tag the emotion is neutral, and other brackets are left as-is. A tool call needs function.name; unreadable arguments become null. `label` is tools::label for the parsed call, which shows the argument the tool would use (renamed arguments included). `run_fails_offline` means tools::run must refuse the call for a missing argument without touching the network.",
   "emotion": [
     { "case": "standard tag on its own line", "raw": "Hi there!\n[emotion: happy]", "text": "Hi there!", "emotion": "happy" },
     { "case": "standard tag sad", "raw": "That's sad to hear. [emotion: sad]", "text": "That's sad to hear.", "emotion": "sad" },
@@ -16,13 +16,19 @@
     { "case": "only a tag", "raw": "[emotion: happy]", "text": "", "emotion": "happy" },
     { "case": "other brackets earlier in the text", "raw": "See [1] for details. [emotion: happy]", "text": "See [1] for details.", "emotion": "happy" },
     { "case": "two tags: the last one wins", "raw": "Yay [happy] [sad]", "text": "Yay [happy]", "emotion": "sad" },
-    { "case": "unknown emotion with prefix", "raw": "Grr [emotion: angry]", "text": "Grr [emotion: angry]", "emotion": "neutral" },
+    { "case": "unknown emotion with prefix", "raw": "Grr [emotion: angry]", "text": "Grr", "emotion": "neutral" },
     { "case": "unknown bare emotion", "raw": "Unknown [angry]", "text": "Unknown [angry]", "emotion": "neutral" },
     { "case": "no tag", "raw": "No tag here", "text": "No tag here", "emotion": "neutral" },
     { "case": "empty reply", "raw": "", "text": "", "emotion": "neutral" },
     { "case": "tag in the middle is not a tag", "raw": "I [happy] am here", "text": "I [happy] am here", "emotion": "neutral" },
-    { "case": "unclosed tag", "raw": "Hello [emotion: happy", "text": "Hello [emotion: happy", "emotion": "neutral" },
-    { "case": "punctuation after the tag (tag not at the very end)", "raw": "Great! [emotion: happy].", "text": "Great! [emotion: happy].", "emotion": "neutral" }
+    { "case": "unclosed tag", "raw": "Hello [emotion: happy", "text": "Hello", "emotion": "happy" },
+    { "case": "punctuation after the tag", "raw": "Great! [emotion: happy].", "text": "Great!", "emotion": "happy" },
+    { "case": "seen from qwen2.5:3b: trailing colon", "raw": "It's 42. [emotion: happy:]", "text": "It's 42.", "emotion": "happy" },
+    { "case": "seen from qwen2.5:3b: emotion as the label", "raw": "It's 42. [happy: smiling]", "text": "It's 42.", "emotion": "happy" },
+    { "case": "seen from qwen2.5:3b: made-up label", "raw": "All set. [reminder set: happy]", "text": "All set.", "emotion": "happy" },
+    { "case": "seen from qwen2.5:3b: two emotions", "raw": "That's tough. [emotion: sad:neutral]", "text": "That's tough.", "emotion": "sad" },
+    { "case": "seen from qwen2.5:3b: tags mid-reply", "raw": "Congrats! [happy: happy] Excited? [thinking: thinking]", "text": "Congrats! Excited?", "emotion": "thinking" },
+    { "case": "a bracketed note isn't a tag", "raw": "I'll remind you [note: stretch] at 5.", "text": "I'll remind you [note: stretch] at 5.", "emotion": "neutral" }
   ],
   "tool_calls": [
     { "case": "object arguments", "call": { "function": { "name": "web_search", "arguments": { "query": "rust 2026" } } },

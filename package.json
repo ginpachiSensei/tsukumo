@@ -16,6 +16,8 @@
     "app:release": "npm run setup && tauri build --no-bundle",
     "app:package": "npm run setup && tauri build --bundles nsis",
     "setup:whisper": "node setup-whisper.cjs",
+    "test:app": "node harness/run.mjs",
+    "test:live": "node harness/live.mjs",
     "setup:ollama:gpu": "node setup-ollama.cjs --gpu"
   },
   "dependencies": {

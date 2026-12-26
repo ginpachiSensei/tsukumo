@@ -151,6 +151,12 @@ If the dev app is open, the build can't overwrite `target/debug/ollama.exe`; use
 Drop a GIF in [gifs/](gifs/) and point a state at it in
 [gifs/manifest.json](gifs/manifest.json). The pet, the phone and the ESP32 all pick it up.
 
+## Testing
+
+[harness/](harness/README.md) runs the real app in an isolated copy and drives it from the
+outside: `npm run test:app -- --build` checks the app with a scripted model, and
+`npm run test:live` checks that the real model answers properly. Windows only.
+
 ## Evaluation
 
 [eval/](eval/README.md) holds an evaluation harness that runs the real code paths:

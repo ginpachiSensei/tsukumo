@@ -11,8 +11,6 @@ use include_dir::{include_dir, Dir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-pub const PHONE_PORT: u16 = 8081;
-
 static GIFS: Dir = include_dir!("$CARGO_MANIFEST_DIR/../gifs");
 
 /// (path, content type, bytes) for the phone page itself.
@@ -29,9 +27,11 @@ pub fn gif_bytes(name: &str) -> Option<&'static [u8]> {
     GIFS.get_file(name).map(|f| f.contents())
 }
 
-/// The GIF manifest, for the desktop pet.
+/// The GIF manifest. `gifs/local/` (not in git) can hold private art with its own
+/// manifest, which then replaces the committed one.
 pub fn gif_manifest() -> &'static str {
-    GIFS.get_file("manifest.json")
+    GIFS.get_file("local/manifest.json")
+        .or_else(|| GIFS.get_file("manifest.json"))
         .and_then(|f| f.contents_utf8())
         .unwrap_or("{}")
 }
@@ -49,6 +49,9 @@ fn content_type(path: &str) -> &'static str {
 fn lookup(path: &str) -> Option<(&'static str, &'static [u8])> {
     if let Some((_, ct, bytes)) = FILES.iter().find(|(p, _, _)| *p == path) {
         return Some((ct, bytes));
+    }
+    if path == "/gifs/manifest.json" {
+        return Some(("application/json", gif_manifest().as_bytes()));
     }
     // include_dir only holds files under gifs/, and ".." never matches one
     let name = path.strip_prefix("/gifs/")?;

@@ -5,6 +5,7 @@ mod db;
 mod desktop;
 mod esp32;
 mod handsfree;
+mod instance;
 mod ollama;
 mod memory;
 mod pairing;
@@ -61,9 +62,11 @@ async fn supervise_ollama(app: tauri::AppHandle) {
     let state = app.state::<AppState>();
     loop {
         set_ollama_status(&app, "starting");
-        match ollama::spawn_ollama(&app) {
-            Ok(child) => *state.ollama_child.lock().unwrap() = Some(child),
-            Err(e) => log::error!("Failed to spawn Ollama sidecar: {}", e),
+        if !instance::get().external_ollama {
+            match ollama::spawn_ollama(&app) {
+                Ok(child) => *state.ollama_child.lock().unwrap() = Some(child),
+                Err(e) => log::error!("Failed to spawn Ollama sidecar: {}", e),
+            }
         }
         if ollama::wait_for_ollama_ready(40).await {
             set_ollama_status(&app, "ready");
@@ -235,6 +238,9 @@ fn set_pet_hit_rects(app: tauri::AppHandle, rects: Vec<desktop::HitRect>) {
 
 #[tauri::command]
 fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    if instance::get().is_test() {
+        return Err("Not available in a test instance".into());
+    }
     let launcher = app.autolaunch();
     if enabled {
         launcher.enable()
@@ -485,14 +491,15 @@ async fn voice_stop(app: tauri::AppHandle) {
     voice::stop_and_send(&app).await;
 }
 
-/// GIF manifest plus where the GIFs are served, for the pet window.
+/// GIF manifest, where the GIFs are served and the WebSocket address, for the pet window.
 #[tauri::command]
 fn get_gif_manifest() -> serde_json::Value {
     let manifest: serde_json::Value =
         serde_json::from_str(phone::gif_manifest()).unwrap_or(serde_json::json!({}));
     serde_json::json!({
-        "base": format!("http://127.0.0.1:{}/gifs/", phone::PHONE_PORT),
+        "base": format!("http://127.0.0.1:{}/gifs/", instance::get().http_port),
         "manifest": manifest,
+        "ws": format!("ws://127.0.0.1:{}", instance::get().ws_port),
     })
 }
 
@@ -515,7 +522,7 @@ fn get_pairing(pairing: tauri::State<'_, pairing::Pairing>) -> Pairing {
     let lan_ip = phone::lan_ip().map(|ip| ip.to_string());
     let phone_url = lan_ip
         .as_ref()
-        .map(|ip| format!("http://{}:{}/?token={}", ip, phone::PHONE_PORT, code));
+        .map(|ip| format!("http://{}:{}/?token={}", ip, instance::get().http_port, code));
     let qr_svg = phone_url.as_deref().and_then(|u| pairing::qr_svg(u).ok());
     Pairing { code, lan_ip, phone_url, qr_svg }
 }
@@ -535,18 +542,24 @@ pub fn run() {
     // Big enough that streamed tokens don't push the final reply out for slow clients
     let (broadcast_tx, _) = broadcast::channel::<String>(512);
 
-    tauri::Builder::default()
+    let me = instance::get();
+    let mut builder = tauri::Builder::default();
+    if !me.is_test() {
         // Must be first: a second launch just brings up the running app's panel
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             desktop::show_main(app);
-        }))
+        }));
+    }
+    let log_file = match &me.test_dir {
+        Some(dir) => tauri_plugin_log::TargetKind::Folder { path: dir.clone(), file_name: Some("app".into()) },
+        None => tauri_plugin_log::TargetKind::LogDir { file_name: None },
+    };
+    builder
         .plugin(
             tauri_plugin_log::Builder::new()
                 .targets([
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-                        file_name: None,
-                    }),
+                    tauri_plugin_log::Target::new(log_file),
                 ])
                 .level(log::LevelFilter::Info)
                 .max_file_size(5_000_000)
@@ -646,23 +659,42 @@ pub fn run() {
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
-            let data_dir = app.path().app_data_dir()?;
+            let data_dir = match &me.test_dir {
+                Some(dir) => dir.clone(),
+                None => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("companion.db");
             log::info!("Database: {}", db_path.display());
-            app.manage(Db::open(&db_path)?);
+            let db = Db::open(&db_path)?;
+            // A test instance can bring its settings, so nothing runs with the defaults first
+            if let Some(json) = me.test_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok()) {
+                serde_json::from_str::<Settings>(&json)?.save(&db)?;
+            }
+            app.manage(db);
             app.manage(pairing::Pairing::load(&app.state::<Db>()));
-            app.manage(esp32::advertise(8080, phone::PHONE_PORT));
+            app.manage(esp32::advertise(me.ws_port, me.http_port));
             // Windows are `create: false` in tauri.conf.json and made here, after
             // the state above is managed. Otherwise their pages can call commands
             // before the DB exists ("state not managed for field `db`").
             for cfg in app.config().app.windows.clone() {
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
+                let mut window = tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?;
+                if let Some(dir) = &me.test_dir {
+                    window = window
+                        .data_directory(dir.join("webview"))
+                        .position(desktop::OFFSCREEN, desktop::OFFSCREEN)
+                        .skip_taskbar(true)
+                        .visible(true)
+                        .focused(false);
+                }
+                window.build()?;
             }
             let settings = Settings::load(&app.state::<Db>());
 
-            desktop::place_pet(&app_handle);
-            if settings.pet_visible {
+            if !me.is_test() {
+                desktop::place_pet(&app_handle);
+            }
+            if settings.pet_visible && !me.is_test() {
                 if let Some(pet) = app.get_webview_window("pet") {
                     pet.show().ok();
                 }
@@ -670,7 +702,9 @@ pub fn run() {
             if !std::env::args().any(|a| a == MINIMIZED_ARG) {
                 desktop::show_main(&app_handle);
             }
-            if let Err(e) = desktop::build_tray(&app_handle) {
+            if me.is_test() {
+                log::info!("Test instance: no tray, talk key or mDNS");
+            } else if let Err(e) = desktop::build_tray(&app_handle) {
                 // Without a tray there's no way to reopen a hidden panel
                 log::error!("Couldn't create tray icon: {e}");
                 desktop::show_main(&app_handle);
@@ -680,14 +714,14 @@ pub fn run() {
             let ws_tx = broadcast_tx.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(e) =
-                    websocket::start_server(ws_handle, "0.0.0.0".to_string(), 8080, ws_tx).await
+                    websocket::start_server(ws_handle, me.bind_host().to_string(), me.ws_port, ws_tx).await
                 {
                     log::error!("WebSocket server error: {}", e);
                 }
             });
 
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = phone::start_server("0.0.0.0".to_string(), phone::PHONE_PORT).await {
+                if let Err(e) = phone::start_server(me.bind_host().to_string(), me.http_port).await {
                     log::error!("Phone page server error: {}", e);
                 }
             });
@@ -700,7 +734,6 @@ pub fn run() {
             tauri::async_runtime::spawn(voice::idle_reaper(app_handle.clone()));
             tauri::async_runtime::spawn(handsfree::run(app_handle.clone()));
             voice::register_shortcut(&app_handle);
-
 
             Ok(())
         })

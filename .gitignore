@@ -27,5 +27,8 @@ dist-ssr
 /src-tauri/binaries
 /lib
 
+# Avatar art that stays on this PC (see CLAUDE.md)
+/gifs/local/
+
 # ESP32 build output
 esp32/.pio

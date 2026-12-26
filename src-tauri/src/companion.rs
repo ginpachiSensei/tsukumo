@@ -171,23 +171,31 @@ pub async fn handle_user_message(
         notes.push(memory::apply_command(app, &db, &cmd).await);
     }
     let now = chrono::Local::now();
-    let reminder_set = match reminders::parse_request(text, now) {
-        Some(p) => {
-            notes.push(add_reminder(app, &db, &p, now));
-            true
-        }
-        None => false,
-    };
+    let mut confirm = None;
+    let reminder = reminders::parse_request(text, now);
+    if let Some(p) = &reminder {
+        let (note, set) = add_reminder(app, &db, p, now);
+        notes.push(note);
+        confirm = set;
+    }
 
     let turn = Turn {
         query: text.to_string(),
         notes,
         nudge: None,
-        reminder_tool: !reminder_set,
+        reminder_tool: reminder.is_none(),
         save_as: "companion",
         must_mention: None,
+        confirm: confirm.clone(),
     };
-    let result = generate_reply(app, &db, turn).await;
+    let result = match (generate_reply(app, &db, turn).await, confirm) {
+        // The reminder is saved, so don't make it sound like it failed
+        (Err(e), Some(c)) => {
+            log::warn!("Reply failed ({e}); confirming the reminder plainly");
+            db.add_message("assistant", &c.plain(), Some("neutral"), "companion", &[])
+        }
+        (result, _) => result,
+    };
     app.emit("chat:busy", false).ok();
 
     match result {
@@ -235,6 +243,7 @@ pub async fn speak_first(
         reminder_tool: false,
         save_as: "proactive",
         must_mention: fallback.map(str::to_string),
+        confirm: None,
     };
     let result = match generate_reply(app, &db, turn).await {
         Ok(r) => Ok(r),
@@ -253,20 +262,42 @@ pub async fn speak_first(
     result
 }
 
+/// A reminder that was just saved, which the reply has to confirm
+#[derive(Clone)]
+struct Confirm {
+    /// "17:30" or "tomorrow 09:00"
+    when: String,
+    text: String,
+}
+
+impl Confirm {
+    fn plain(&self) -> String {
+        format!("Okay, reminder set for {}: {}.", self.when, self.text)
+    }
+
+    /// Small models often state a wrong time or add made-up "[reminder set]" tags
+    fn accepts(&self, reply: &str) -> bool {
+        let clock = self.when.rsplit(' ').next().unwrap_or_default();
+        reply.contains(clock) && !reply.contains('[')
+    }
+}
+
+/// Saves a reminder. Returns a line telling the model what happened and, if it worked, what to confirm.
 fn add_reminder(
     app: &tauri::AppHandle,
     db: &Db,
     p: &reminders::Parsed,
     now: chrono::DateTime<chrono::Local>,
-) -> String {
+) -> (String, Option<Confirm>) {
     let when = reminders::describe_due(p.due, now);
     match db.add_reminder(p.due.timestamp_millis(), &p.text) {
         Ok(_) => {
             app.emit("memory:changed", ()).ok();
             log::info!("Reminder set for {when}: {}", p.text);
-            format!("You just set a reminder for {when}: \"{}\". Confirm it briefly.", p.text)
+            let note = format!("You just set a reminder for {when}: \"{}\". Confirm it briefly, with the time.", p.text);
+            (note, Some(Confirm { when, text: p.text.clone() }))
         }
-        Err(e) => format!("Setting a reminder failed ({e}). Say so."),
+        Err(e) => (format!("Setting a reminder failed ({e}). Say so."), None),
     }
 }
 
@@ -284,6 +315,8 @@ struct Turn {
     save_as: &'static str,
     /// If the reply doesn't mention this text, say this text instead
     must_mention: Option<String>,
+    /// A reminder set before the model was asked
+    confirm: Option<Confirm>,
 }
 
 /// Whether `reply` mentions `text`: any word of 4+ letters from it appears
@@ -336,6 +369,8 @@ async fn generate_reply(app: &tauri::AppHandle, db: &Db, turn: Turn) -> Result<S
     };
 
     let mut round = 0;
+    let mut retried = false;
+    let mut confirm = turn.confirm;
     let raw = loop {
         // The last round gets no tools, so it has to answer
         let offer = use_tools && round < MAX_TOOL_ROUNDS;
@@ -344,6 +379,11 @@ async fn generate_reply(app: &tauri::AppHandle, db: &Db, turn: Turn) -> Result<S
                 log::warn!("{model} can't use tools; answering without them");
                 no_tool_models().lock().unwrap().insert(model.to_string());
                 use_tools = false;
+                continue;
+            }
+            Err(e) if e == ollama::EMPTY_REPLY && !retried => {
+                log::warn!("{e}; trying once more");
+                retried = true;
                 continue;
             }
             Err(e) if e.contains("not found") => {
@@ -366,7 +406,11 @@ async fn generate_reply(app: &tauri::AppHandle, db: &Db, turn: Turn) -> Result<S
                 // Local and instant, so no status message for the bodies
                 let now = chrono::Local::now();
                 match reminders::from_tool(&call.arguments, now) {
-                    Ok(p) => add_reminder(app, db, &p, now),
+                    Ok(p) => {
+                        let (note, set) = add_reminder(app, db, &p, now);
+                        confirm = set.or(confirm);
+                        note
+                    }
                     Err(e) => format!("Couldn't set the reminder: {e}. Ask the user when."),
                 }
             } else if settings.ask_before_lookup && !crate::ask::ask(app, tools::question(call)).await {
@@ -398,6 +442,10 @@ async fn generate_reply(app: &tauri::AppHandle, db: &Db, turn: Turn) -> Result<S
             emotion = "neutral".into();
         }
     }
+    if let Some(c) = confirm.filter(|c| !c.accepts(&reply_text)) {
+        log::info!("Reminder confirmed wrongly ({reply_text}); saying it plainly");
+        reply_text = c.plain();
+    }
     log::info!("Reply ({emotion}): {reply_text}");
     let sources = tools::dedupe_sources(sources, MAX_SOURCES);
     db.add_message("assistant", &reply_text, Some(&emotion), turn.save_as, &sources)
@@ -425,6 +473,15 @@ mod tests {
         assert!(mentions("Hey! Time to drink some water!", "Reminder: drink water"));
         assert!(!mentions("Sure thing, everything is set to remind you later.", "Reminder: drink water"));
         assert!(mentions("anything", "Reminder: go"));
+    }
+
+    #[test]
+    fn reminder_confirmations_must_have_the_right_time() {
+        let c = Confirm { when: "tomorrow 09:00".into(), text: "stretch".into() };
+        assert!(c.accepts("Got it, see you at 09:00!"));
+        assert!(!c.accepts("Got it, see you at 10:00!"));
+        assert!(!c.accepts("Set for 09:00. [reminder set]"));
+        assert_eq!(c.plain(), "Okay, reminder set for tomorrow 09:00: stretch.");
     }
 
     #[test]

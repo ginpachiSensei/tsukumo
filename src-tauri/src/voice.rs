@@ -20,7 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-const WHISPER_PORT: u16 = 8178;
+fn whisper_port() -> u16 {
+    crate::instance::get().whisper_port
+}
 const TARGET_RATE: u32 = 16_000;
 const MIN_SECONDS: f32 = 0.4;
 const MAX_SECONDS: u64 = 60;
@@ -415,7 +417,7 @@ fn server_exe(app: &AppHandle) -> Result<PathBuf, String> {
 
 async fn server_answers() -> bool {
     reqwest::Client::new()
-        .get(format!("http://127.0.0.1:{WHISPER_PORT}/"))
+        .get(format!("http://127.0.0.1:{}/", whisper_port()))
         .timeout(Duration::from_secs(2))
         .send()
         .await
@@ -443,7 +445,7 @@ async fn ensure_server(app: &AppHandle, model: PathBuf) -> Result<(), String> {
     let mut cmd = tokio::process::Command::new(&exe);
     cmd.arg("-m")
         .arg(&model)
-        .args(["--host", "127.0.0.1", "--port", &WHISPER_PORT.to_string()])
+        .args(["--host", "127.0.0.1", "--port", &whisper_port().to_string()])
         .args(["-t", &threads.to_string(), "-nt"])
         .current_dir(exe.parent().unwrap_or(&exe))
         .stdin(std::process::Stdio::null())
@@ -517,7 +519,7 @@ pub(crate) async fn transcribe(app: &AppHandle, audio: &[f32]) -> Result<String,
         .text("temperature", "0.0")
         .text("language", language_for(&settings.whisper_model));
     let resp = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{WHISPER_PORT}/inference"))
+        .post(format!("http://127.0.0.1:{}/inference", whisper_port()))
         .multipart(form)
         .timeout(Duration::from_secs(120))
         .send()
@@ -537,6 +539,9 @@ pub(crate) async fn transcribe(app: &AppHandle, audio: &[f32]) -> Result<String,
 
 /// (Re-)registers the push-to-talk hotkey from settings. Returns a problem, if any.
 pub fn register_shortcut(app: &AppHandle) -> Option<String> {
+    if crate::instance::get().is_test() {
+        return None; // the talk key belongs to the real app
+    }
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let gs = app.global_shortcut();
     gs.unregister_all().ok();

@@ -8,7 +8,7 @@ the end of that module, so it can call the real private functions.
 | Suite | What it checks | Code under test | Fixture | Needs |
 |---|---|---|---|---|
 | `memory` | recall@3 for 30 facts and 30 messages | `memory::embed_document` / `embed_query` (Ollama + `nomic-embed-text`), `cosine`, `pick_facts` | [fixtures/memory_recall.json](fixtures/memory_recall.json) | Ollama running with `nomic-embed-text` |
-| `emotion` | reply emotion tags: valid, bare `[happy]`, unknown, misplaced, unclosed | `ollama::extract_emotion` | [fixtures/parsing.json](fixtures/parsing.json) | nothing |
+| `emotion` | reply emotion tags: valid, bare `[happy]`, garbled, unknown, misplaced, unclosed | `ollama::extract_emotion` | [fixtures/parsing.json](fixtures/parsing.json) | nothing |
 | `tool_call` | Ollama `tool_calls` entries: object and string arguments, renamed arguments, malformed JSON, missing arguments | `ollama::parse_tool_call`, `tools::label`, `tools::run` (refuses missing arguments before any network call) | [fixtures/parsing.json](fixtures/parsing.json) | nothing |
 | `ssrf` | 26 URLs: loopback (incl. decimal, hex and short forms), private, link-local, CGNAT, unspecified, `.local`, non-http, and public | `tools::guard::resolve_public` | [fixtures/ssrf_urls.json](fixtures/ssrf_urls.json) | nothing (IP literals, no DNS) |
 
@@ -50,7 +50,7 @@ Run on 2026-12-10, Ollama 0.32.4 (bundled sidecar, CPU runner), `nomic-embed-tex
 | Suite | Result |
 |---|---|
 | memory | recall@3 **28/30 (93.3%)**, recall@1 25/30 (83.3%), MRR 0.894, in prompt 29/30 (96.7%) |
-| emotion | 22/22 pass |
+| emotion | 28/28 pass (2026-12-26, with garbled tags seen from qwen2.5:3b added) |
 | tool_call | 19/19 pass |
 | ssrf | 26/26 pass (21/21 non-public targets refused, 5/5 public allowed) |
 

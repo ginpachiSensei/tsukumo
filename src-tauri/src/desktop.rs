@@ -51,9 +51,15 @@ struct Position {
     y: i32,
 }
 
+/// Where a test instance keeps its windows: shown, so they render, but on no monitor
+pub const OFFSCREEN: f64 = -20_000.0;
+
 // ---- Control panel ----
 
 pub fn show_main(app: &AppHandle) {
+    if crate::instance::get().is_test() {
+        return; // already shown off-screen; taking the focus would interrupt the user
+    }
     if let Some(w) = app.get_webview_window("main") {
         w.unminimize().ok();
         w.show().ok();

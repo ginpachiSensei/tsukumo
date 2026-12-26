@@ -27,6 +27,20 @@ npm run dev            # frontend only in a browser (Tauri invoke/listen calls w
 npm run build          # tsc type-check + vite build (the only frontend "lint")
 ```
 
+### Testing the whole app
+
+`harness/` runs the real app in an isolated **test instance** and drives it from the outside (see [harness/README.md](harness/README.md)). It's safe while the real app is open. Windows only.
+
+```sh
+npm run test:app -- --build    # scripted model: chat, brain, moods, reminders, outage, phone page (~45s). Run after any change.
+npm run test:live -- --build   # real model: does it answer properly? Run after changing prompts, parsing, memory or the model.
+node harness/cli.mjs start --mock  # keep one running and poke at it: say, invoke, shot, log, prompt, stop
+```
+
+Without `--build` they test the last build. Judge `test:live` by its rate (`--repeat 5`) and by reading the conversations file it prints.
+
+A test instance is the normal app with `COMPANION_TEST_DIR` set ([instance.rs](src-tauri/src/instance.rs)). Read ports from `instance::get()`, never hard-code them, and put anything that reaches outside the app (hotkeys, tray, network adverts) behind `is_test()`.
+
 Rust-only checks, run from `src-tauri/`: `cargo check`, `cargo clippy`, `cargo test` (single test: `cargo test parses_emotion_tag_variants`). `cargo test live_chat_streams -- --ignored --nocapture` runs a real chat against a running Ollama. If the dev app is open, the build can't overwrite `target/debug/ollama.exe`; use `CARGO_TARGET_DIR=target/lint` for checks.
 
 The Ollama sidecar lives in `src-tauri/binaries/` (gitignored) and has two parts that must ship together. `ollama-<target-triple>[.exe]` is bundled through `bundle.externalBin`. `lib/ollama/` holds the model runner (`llama-server` plus ggml DLLs) and is bundled through `bundle.resources`. Ollama looks for `lib/ollama` next to its own exe, and Tauri copies resources into `target/debug` in dev. If the runner is missing, Ollama still starts but every `/api/chat` returns 500. `setup-ollama.cjs` pins Ollama `v0.32.4`, checks the archive against the release's `sha256sum.txt`, and copies only the CPU runner, skipping the CUDA, ROCm and MLX folders (and Vulkan unless `--gpu`). It writes `lib/ollama/VERSION`. It handles the Windows zip, the Linux `.tar.zst` and the macOS `.tgz`. On macOS/Linux, bundles keep resources away from the exe, so [tauri.macos.conf.json](src-tauri/tauri.macos.conf.json) / [tauri.linux.conf.json](src-tauri/tauri.linux.conf.json) map the runner to `ollama-runtime/build/lib/ollama/`, and `spawn_ollama` starts the sidecar in `ollama-runtime/` (Ollama also looks in `<cwd>/build/lib/ollama`).
@@ -138,7 +152,7 @@ Tool output from the web is labelled untrusted. `ToolCall::arg` accepts renamed 
 
 The system prompt also gets the local date and time from chrono, plus an internet on/off line.
 
-Past replies are sent back to the model with their `[emotion: x]` tag so it keeps using the format. `extract_emotion` also accepts a bare `[happy]`, and `visible_stream_text` holds back a possible trailing tag while streaming.
+Past replies are sent back to the model with their `[emotion: x]` tag so it keeps using the format. Small models garble that tag (qwen2.5:3b writes `[emotion: happy:]` or `[happy: smiling]` more often than not), so `extract_emotion` accepts any short bracket with a colon that names an emotion, anywhere, plus a bare `[happy]` at the end. `visible_stream_text` does the same while streaming and holds back a possible trailing tag. Rewording the prompt to fix the format was tried and made the model skip the tag altogether; measure with `npm run test:live` before changing it.
 
 **Storage** ([db.rs](src-tauri/src/db.rs)): SQLite (`rusqlite`, bundled) at `%APPDATA%\com.satyam.diy-waifu\companion.db`. It has:
 - `messages(id, ts, role, text, emotion, source, sources)`
@@ -190,9 +204,9 @@ A new command must be added to `generate_handler!` in `lib.rs`. A new plugin per
 5. activity
 6. idle
 
-`gifFor` maps a state to a file through [gifs/manifest.json](gifs/manifest.json), with fallbacks such as excited → happy → idle → default. **To add art**, drop the GIF in `gifs/` and point a state at it in the manifest. Nothing else changes, and a test checks that every file the manifest names exists. The ESP32 picks the new art up too, the next time it connects.
+`gifFor` maps a state to a file through [gifs/manifest.json](gifs/manifest.json), with fallbacks such as excited → happy → idle → default. **To add art**, drop the GIF in `gifs/` and point a state at it in the manifest. Art that mustn't be published (anime clips; the repo is public) goes in `gifs/local/`, which is git-ignored: its `manifest.json` replaces the committed one and names files as `local/<file>`. Nothing else changes, and a test checks that every file the manifest names exists. The ESP32 picks the new art up too, the next time it connects.
 
-The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Every milestone (M1 to M7) is built; only the avatar art (4.6) is left, and that's the user's.
+The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Every milestone (M1 to M7) is built; the avatar art (4.6) is one GIF per mood in `gifs/local/`, on the user's PC only; activity states (coding, gaming, ...) have none yet and show idle.
 
 ## Known gaps
 

@@ -10,7 +10,6 @@ import type { Settings, VoiceState } from "../api";
 import { speakReply, stopSpeaking } from "../speech";
 import { createAvatar, gifFor, CompanionMessage, GifManifest } from "../../phone/avatar.js";
 
-const WS_URL = "ws://127.0.0.1:8080";
 const RECONNECT_MS = 3000;
 // How long a finished reply stays up: at least 6s, longer for long replies
 const bubbleHoldMs = (text: string) => Math.max(6000, text.length * 70);
@@ -18,7 +17,7 @@ const bubbleHoldMs = (text: string) => Math.max(6000, text.length * 70);
 type Bubble = { kind: "thinking" | "searching" | "talking" | "reply" | "ask"; text: string; id?: number } | null;
 
 export default function Pet() {
-  const [gifs, setGifs] = useState<{ base: string; manifest: GifManifest } | null>(null);
+  const [gifs, setGifs] = useState<{ base: string; manifest: GifManifest; ws: string } | null>(null);
   const [state, setState] = useState("idle");
   const [avatar] = useState(() => createAvatar(setState));
   const [bubble, setBubble] = useState<Bubble>(null);
@@ -35,7 +34,7 @@ export default function Pet() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    invoke<{ base: string; manifest: GifManifest }>("get_gif_manifest").then(setGifs).catch(console.error);
+    invoke<{ base: string; manifest: GifManifest; ws: string }>("get_gif_manifest").then(setGifs).catch(console.error);
     invoke<Settings>("get_settings")
       .then((s) => (settingsRef.current = s))
       .catch(console.error);
@@ -55,7 +54,9 @@ export default function Pet() {
   }, []);
 
   // WebSocket with auto-reconnect
+  const wsUrl = gifs?.ws;
   useEffect(() => {
+    if (!wsUrl) return;
     let stopped = false;
     let reconnect: number | undefined;
 
@@ -89,7 +90,7 @@ export default function Pet() {
 
     const connect = () => {
       if (stopped) return;
-      const ws = new WebSocket(WS_URL);
+      const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
       ws.onopen = () => {
         setConnected(true);
@@ -116,7 +117,7 @@ export default function Pet() {
       window.clearTimeout(reconnect);
       wsRef.current?.close();
     };
-  }, [avatar]);
+  }, [avatar, wsUrl]);
 
   // Tell Rust where the visible parts are, so clicks elsewhere in this
   // see-through window reach the app behind it (desktop::pass_through_loop)
