@@ -17,6 +17,9 @@ It lives in the tray. Closing a window only hides it, and Quit in the tray menu 
 npm install
 npm run tauri:dev      # downloads Ollama sidecar if missing, then runs the full app (Vite on :1420 + Rust)
 npm run tauri:build    # same sidecar step, then a release bundle
+npm run app:debug      # `make debug`: unoptimised app, no installer (src-tauri/target/debug/diy-waifu.exe)
+npm run app:release    # `make release`: optimised app, no installer (src-tauri/target/release/diy-waifu.exe)
+npm run app:package    # `make package`: Windows installer (src-tauri/target/release/bundle/nsis/)
 npm run setup:ollama   # just fetch the pinned, checksummed Ollama sidecar into src-tauri/binaries/
 npm run setup:ollama:gpu  # same, but also keep the Vulkan GPU runner (Windows/Linux)
 npm run setup:whisper  # just fetch the pinned, SHA-256-checked whisper.cpp server into src-tauri/binaries/whisper/
