@@ -482,7 +482,8 @@ async fn piper_speak(
 /// Pet mic button pressed
 #[tauri::command]
 fn voice_start(app: tauri::AppHandle) -> Result<(), String> {
-    voice::start(&app)
+    // The pet and the Voice tab show problems from `voice:state`, not from this result
+    voice::start(&app).inspect_err(|e| voice::set_state(&app, "error", Some(e.clone())))
 }
 
 /// Pet mic button released

@@ -14,6 +14,13 @@ export default async function ({ app, mock, test, assert }) {
       return i.src.endsWith(${JSON.stringify("/" + states[state])}) && i.complete && i.naturalWidth > 0;
     })()`), 5000);
 
+  await test("the mic button says why it can't listen", async () => {
+    await app.pet.eval(`(() => { const b = document.querySelector('button[title="Hold to talk"]');
+      b.setPointerCapture = () => {};
+      b.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1 })); })()`);
+    await until("the reason", async () => (await app.pet.text(".bubble"))?.includes("Voice input is off"));
+  });
+
   await test("idle at first", () => shows("idle"));
 
   for (const emotion of ["happy", "sad", "excited", "thinking", "neutral"]) {

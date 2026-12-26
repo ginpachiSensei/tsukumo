@@ -13,7 +13,8 @@ export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), ".."
 export const RUNS = path.join(os.tmpdir(), "diy-waifu-test");
 // Its own target folder, so building and testing works while the dev app is open
 export const TARGET = path.join(ROOT, "src-tauri", "target", "lint");
-export const EXE = path.join(TARGET, "debug", "diy-waifu.exe");
+// COMPANION_EXE tests another build, e.g. the installed app
+export const EXE = process.env.COMPANION_EXE ?? path.join(TARGET, "debug", "diy-waifu.exe");
 const MARKER = "test-instance";
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
