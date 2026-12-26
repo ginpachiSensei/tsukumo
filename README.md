@@ -1,4 +1,6 @@
-# diy-waifu
+# Tsukumo
+
+*Named after tsukumogami, the spirits of Japanese folklore that live in everyday objects.*
 
 A desktop AI companion that runs entirely on your own PC. A local LLM (through a bundled
 [Ollama](https://ollama.com) sidecar) does the thinking. The replies, each tagged with an
