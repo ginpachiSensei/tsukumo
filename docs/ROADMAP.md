@@ -1,4 +1,4 @@
-# diy-waifu: full companion roadmap
+# Tsukumo: full companion roadmap
 
 ## Context
 
